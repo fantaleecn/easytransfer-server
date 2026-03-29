@@ -1,0 +1,150 @@
+apiVersion: apps.sealos.io/v1
+kind: App
+metadata:
+  name: easytransfer
+  annotations:
+    sealos.io/app-name: easytransfer
+spec:
+  appName: easytransfer
+  image: python:3.13-slim
+  cmd:
+    - sh
+    - -c
+    - |
+      pip install aiohttp && python -c "
+import asyncio
+import json
+import random
+import uuid
+import os
+from aiohttp import web
+
+rooms = {}
+
+def generate_room_code():
+    return str(random.randint(100000, 999999))
+
+async def websocket_handler(request):
+    ws = web.WebSocketResponse()
+    await ws.prepare(request)
+    
+    current_room = None
+    user_id = str(uuid.uuid4())
+    conn_info = {'ws': ws, 'user_id': user_id, 'room': None, 'is_host': False}
+    
+    try:
+        async for msg in ws:
+            if msg.type == web.WSMsgType.TEXT:
+                try:
+                    message = json.loads(msg.data)
+                    await handle_message(ws, message, conn_info, rooms)
+                except:
+                    pass
+    finally:
+        if current_room and current_room in rooms:
+            room = rooms[current_room]
+            if room.get('host') == ws:
+                if room.get('guest'):
+                    await room['guest'].send_json({'type': 'room_closed'})
+                del rooms[current_room]
+            elif room.get('guest') == ws:
+                room['guest'] = None
+                if room.get('host'):
+                    await room['host'].send_json({'type': 'peer_disconnected'})
+    
+    return ws
+
+async def handle_message(ws, message, conn_info, rooms):
+    msg_type = message.get('type')
+    
+    if msg_type == 'create_room':
+        room_code = generate_room_code()
+        while room_code in rooms:
+            room_code = generate_room_code()
+        
+        rooms[room_code] = {'host': ws, 'guest': None}
+        conn_info['room'] = room_code
+        conn_info['is_host'] = True
+        await ws.send_json({'type': 'room_created', 'roomCode': room_code})
+    
+    elif msg_type == 'join_room':
+        room_code = message.get('roomCode')
+        if not room_code or room_code not in rooms:
+            await ws.send_json({'type': 'error', 'message': '房间不存在'})
+            return
+        
+        room = rooms[room_code]
+        if room.get('guest'):
+            await ws.send_json({'type': 'error', 'message': '房间已满'})
+            return
+        
+        room['guest'] = ws
+        conn_info['room'] = room_code
+        if room.get('host'):
+            await room['host'].send_json({'type': 'peer_joined'})
+        await ws.send_json({'type': 'room_joined', 'roomCode': room_code})
+    
+    elif msg_type == 'file_info':
+        room_code = conn_info.get('room')
+        if not room_code or room_code not in rooms:
+            return
+        room = rooms[room_code]
+        target = room['guest'] if conn_info['is_host'] else room['host']
+        if target:
+            await target.send_json({
+                'type': 'file_info',
+                'fileName': message.get('fileName'),
+                'fileSize': message.get('fileSize'),
+                'isHost': conn_info['is_host']
+            })
+    
+    elif msg_type == 'file_chunk':
+        room_code = conn_info.get('room')
+        if not room_code or room_code not in rooms:
+            return
+        room = rooms[room_code]
+        target = room['guest'] if conn_info['is_host'] else room['host']
+        if target:
+            await target.send_json({
+                'type': 'file_chunk',
+                'data': message.get('data'),
+                'chunkIndex': message.get('chunkIndex'),
+                'totalChunks': message.get('totalChunks')
+            })
+    
+    elif msg_type == 'transfer_complete':
+        room_code = conn_info.get('room')
+        if not room_code or room_code not in rooms:
+            return
+        room = rooms[room_code]
+        target = room['guest'] if conn_info['is_host'] else room['host']
+        if target:
+            await target.send_json({'type': 'transfer_complete'})
+
+async def index(request):
+    return web.json_response({
+        'name': 'EasyTransfer Server',
+        'version': '1.0.0',
+        'rooms': len(rooms)
+    })
+
+app = web.Application()
+app.router.add_get('/', index)
+app.router.add_get('/ws', websocket_handler)
+
+print('Server running on port 8080')
+web.run_app(app, host='0.0.0.0', port=8080)
+"
+  ports:
+    - containerPort: 8080
+      protocol: TCP
+  resources:
+    limits:
+      cpu: "0.1"
+      memory: 256Mi
+    requests:
+      cpu: "0.1"
+      memory: 256Mi
+  replicas: 1
+  http输出的:
+    - port: 8080

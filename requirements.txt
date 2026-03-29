@@ -1,0 +1,2 @@
+# EasyTransfer 服务器依赖
+aiohttp>=3.9.0

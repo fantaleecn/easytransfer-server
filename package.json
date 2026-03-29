@@ -1,0 +1,10 @@
+{
+  "name": "easytransfer-server",
+  "version": "1.0.0",
+  "description": "EasyTransfer 中继服务器",
+  "main": "server.py",
+  "scripts": {
+    "start": "python server.py"
+  },
+  "dependencies": {}
+}
